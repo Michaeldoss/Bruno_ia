@@ -28,9 +28,24 @@ def relevance(question, row):
     return len(terms & _terms(subject))
 
 
+def subject_filter(question):
+    # Filter before LIMIT: older relevant records must not disappear as the base grows.
+    raw = re.findall(r"[^\W_]{3,}", str(question).lower(), re.UNICODE)
+    tokens = list(dict.fromkeys(t for word in raw for t in (word, *_terms(word))
+                               if _terms(t)))[:24]
+    if not tokens:
+        return None
+    clauses = [f"{field}.ilike.*{token}*" for token in tokens for field in ("title", "product")]
+    clauses.append("tags.ov.{" + ",".join(tokens) + "}")
+    return "(" + ",".join(clauses) + ")"
+
+
 async def approved_knowledge_context(question, *, org_id):
     org_id = require_org(org_id)
     if not SUPABASE_KEY or SUPABASE_KEY == "stub":
+        return ""
+    query_filter = subject_filter(question)
+    if not query_filter:
         return ""
     try:
         # No cross-turn cache: approval withdrawal takes effect on the next lookup.
@@ -40,7 +55,7 @@ async def approved_knowledge_context(question, *, org_id):
                     f"{SUPABASE_URL}/rest/v1/bruno_knowledge",
                     headers=_headers(),
                     params={"org_id": f"eq.{org_id}", "is_active": "eq.true",
-                            "approval_status": "eq.approved",
+                            "approval_status": "eq.approved", "or": query_filter,
                             "select": "id,org_id,title,category,content,product,tags,confidence,source_type,source_reference",
                             "order": "confidence.desc,id.asc", "limit": 30},
                 )
