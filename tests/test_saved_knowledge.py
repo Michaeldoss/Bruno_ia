@@ -17,6 +17,24 @@ TEXT = "O prazo pedido ainda nao foi aprovado."
 
 
 class SavedKnowledgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_subject_filter_precedes_database_limit(self):
+        value = knowledge.subject_filter('máquina preço),org_id.neq.alheio')
+        self.assertIn('title.ilike.*máquina*', value)
+        self.assertIn('title.ilike.*maquina*', value)
+        self.assertNotIn('org_id.neq', value)
+        self.assertIsNone(knowledge.subject_filter('como você pode'))
+        row = {'id': TID, 'org_id': ORG, 'title': 'Máquina: instalação',
+               'content': 'Confirmar instalação.', 'source_type': 'manual', 'tags': ['maquina']}
+        def handler(req):
+            self.assertEqual(req.url.params['limit'], '30')
+            self.assertIn('title.ilike.*máquina*', req.url.params['or'])
+            self.assertEqual(req.url.params['org_id'], 'eq.'+ORG)
+            return httpx.Response(200, json=[row])
+        factory = httpx.AsyncClient
+        with patch.object(knowledge, 'SUPABASE_KEY', 'synthetic'), patch.object(
+            knowledge.httpx, 'AsyncClient', side_effect=lambda **kw: factory(transport=httpx.MockTransport(handler), **kw)):
+            self.assertIn(row['title'], await knowledge.approved_knowledge_context('Preciso máquina', org_id=ORG))
+
     async def test_saved_study_audio_is_verified_without_transcribing(self):
         for mode in ('ok', 'changed', 'media_changed', 'deleted', 'wrong_message', 'duplicate', 'missing_proof'):
             with self.subTest(mode=mode):
