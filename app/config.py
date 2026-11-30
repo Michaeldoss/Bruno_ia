@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./test.db"
 
     SERASA_API_KEY: str = "stub"
+    SERASA_CNPJ: str = ""
+    SERASA_KEY: str = ""
+    SERASA_HASH: str = ""
+    SERASA_ENV: str = "producao"
     ARCCA_API_KEY: str = "stub"
 
     # Doss CRM (substitui a integracao antiga com Arcca)

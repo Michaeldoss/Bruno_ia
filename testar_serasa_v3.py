@@ -1,3 +1,4 @@
+import os
 """
 Testa CNPJ com todos os estados até achar o correto.
 Rode com: python testar_serasa_v3.py
@@ -8,8 +9,8 @@ import json
 SERASA_URL = "https://netflexweb.com.br/serasaexperian/api/reports/"
 HEADERS = {
     "cnpj":         "45024640000170",
-    "key":          "8d97006023cbbc73980ad0b9c2b8ad0d",
-    "hash":         "72f7043082613c85a7a23b686bd898bb",
+    "key":          os.environ["SERASA_KEY"],
+    "hash":         os.environ["SERASA_HASH"],
     "api":          "producao",
     "distribuidor": "ABDATA",
     "Content-Type": "application/json"

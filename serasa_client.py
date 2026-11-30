@@ -7,9 +7,9 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 SERASA_URL  = "https://netflexweb.com.br/serasaexperian/api/reports/"
-SERASA_CNPJ = "45024640000170"
-SERASA_KEY  = "8d97006023cbbc73980ad0b9c2b8ad0d"
-SERASA_HASH = "72f7043082613c85a7a23b686bd898bb"
+SERASA_CNPJ = settings.SERASA_CNPJ
+SERASA_KEY = settings.SERASA_KEY
+SERASA_HASH = settings.SERASA_HASH
 SERASA_DIST = "ABDATA"
 SERASA_API  = getattr(settings, "SERASA_ENV", "homologacao")
 

@@ -1,27 +1,36 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Request
 from app.models.database import SessionLocal, Lead, Conversation, LeadState, MediaSent
+from app.services.operator_auth import require_operator
 
 router = APIRouter()
 
-@router.get("/reset/{phone}")
-def reset_lead(phone: str, token: str = ""):
-    if token != "doss2025":
-        return {"error": "não autorizado"}
-    db = SessionLocal()
-    db.query(Conversation).filter(Conversation.phone == phone).delete()
-    db.query(LeadState).filter(LeadState.phone == phone).delete()
-    db.query(Lead).filter(Lead.phone == phone).delete()
-    db.query(MediaSent).filter(MediaSent.phone == phone).delete()
-    db.commit()
-    db.close()
-    return {"ok": f"{phone} resetado"}
 
-@router.get("/lista-phones")
-def lista_phones(token: str = ""):
-    if token != "doss2025":
-        return {"error": "não autorizado"}
+def require_write_operator(request: Request):
+    # Require an explicit header for destructive operations, not browser cookies/Basic auth.
+    if not request.headers.get("x-bruno-key"):
+        raise HTTPException(status_code=401, detail="Cabecalho administrativo requerido")
+    require_operator(request)
+
+
+@router.post("/reset/{phone}", dependencies=[Depends(require_write_operator)])
+def reset_lead(phone: str):
     db = SessionLocal()
-    leads = db.query(Lead).all()
-    result = [{"phone": l.phone, "name": l.name} for l in leads]
-    db.close()
-    return result
+    try:
+        for model in (Conversation, LeadState, Lead, MediaSent):
+            db.query(model).filter(model.phone == phone).delete()
+        db.commit()
+        return {"ok": "Historico reiniciado"}
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+@router.get("/lista-phones", dependencies=[Depends(require_operator)])
+def lista_phones():
+    db = SessionLocal()
+    try:
+        return [{"phone": row.phone, "name": row.name} for row in db.query(Lead).all()]
+    finally:
+        db.close()
