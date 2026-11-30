@@ -982,8 +982,8 @@ async def _process_message_with_assistant_impl(thread_id: str, user_message: str
                         lead_state.cnpj_data = json.dumps({"error": err}, ensure_ascii=False)
                         db.commit()
                         cnpj_context = (
-                            f"[SISTEMA: CNPJ {cnpj_clean} nao encontrado. Pode ser CPF ou MEI.]\n"
-                            "INSTRUCAO: Descubra se e pessoa fisica ou MEI e encaminhe adequadamente.\n"
+                            f"[SISTEMA: Consulta Serasa indisponivel para o CNPJ {cnpj_clean}. Cadastro e risco NAO foram verificados.]\n"
+                            "INSTRUCAO: Nao conclua que e CPF, MEI, inexistente ou que tem restricoes. Informe que a analise precisa ser concluida pela equipe e siga o encaminhamento humano.\n"
                         )
                 else:
                     regime    = get_regime_serasa(cnpj_data)

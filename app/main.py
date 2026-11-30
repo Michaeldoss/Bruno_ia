@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends
 from fastapi.responses import HTMLResponse, JSONResponse
 from contextlib import asynccontextmanager, suppress
 import asyncio
@@ -23,6 +23,8 @@ from collections import defaultdict
 import os
 import hmac
 import re
+
+from app.services.operator_auth import require_operator
 
 settings = get_settings()
 
@@ -165,7 +167,7 @@ async def uniplus_customer_history(request: Request, customer_code: str, sale_id
 # API de dados para o dashboard
 # ─────────────────────────────────────────────────────────────────────────────
 
-@app.get("/api/dashboard-data")
+@app.get("/api/dashboard-data", dependencies=[Depends(require_operator)])
 def dashboard_data():
     db = SessionLocal()
     try:
@@ -409,10 +411,10 @@ def _created_after(db, phone: str, after: datetime) -> bool:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# API de custo de uso da API Anthropic (tempo real)
+# API de custo de uso de IA (OpenAI e historico)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@app.get("/api/usage-data")
+@app.get("/api/usage-data", dependencies=[Depends(require_operator)])
 def usage_data():
     from app.services.usage_tracker import CUSTOS_FIXOS_MENSAIS_USD
     db = SessionLocal()
@@ -446,7 +448,7 @@ def usage_data():
         def por_modelo(logs):
             agrupado = {}
             for l in logs:
-                if (l.servico or "anthropic") != "anthropic":
+                if (l.servico or "anthropic") not in ("anthropic", "openai"):
                     continue
                 m = l.model or "desconhecido"
                 if m not in agrupado:
@@ -466,7 +468,7 @@ def usage_data():
             se o job de fundo e o que mais pesa no custo."""
             agrupado = {}
             for l in logs:
-                if (l.servico or "anthropic") != "anthropic":
+                if (l.servico or "anthropic") not in ("anthropic", "openai"):
                     continue
                 o = l.agente or "bruno"
                 if o not in agrupado:
@@ -498,8 +500,8 @@ def usage_data():
         custo_fixo_acumulado = round(sum(CUSTOS_FIXOS_MENSAIS_USD.values()) * proporcao_mes, 4)
         custo_fixo_total_mensal = round(sum(CUSTOS_FIXOS_MENSAIS_USD.values()), 2)
 
-        custo_anthropic_mes = soma_custo([entry for entry in logs_mes if entry.servico == "anthropic"])
-        teto_anthropic = float(os.getenv("TETO_MENSAL_ANTHROPIC_USD", "20.0"))
+        custo_anthropic_mes = soma_custo([entry for entry in logs_mes if entry.servico in ("anthropic", "openai")])
+        teto_anthropic = float(os.getenv("TETO_MENSAL_AI_USD", os.getenv("TETO_MENSAL_ANTHROPIC_USD", "20.0")))
         limiar_economia = max(0.0, min(float(os.getenv("LIMIAR_ECONOMIA_PCT", "0.80")), 1.0))
         custo_variavel_mes = soma_custo(logs_mes)
         custo_total_mes = round(custo_variavel_mes + custo_fixo_acumulado, 4)
@@ -538,7 +540,7 @@ def usage_data():
             },
             "projecao_mensal_usd": projecao_total_mensal,
             "teto_mensal_anthropic": {
-                "teto_usd": float(os.getenv("TETO_MENSAL_ANTHROPIC_USD", "20.0")),
+                "teto_usd": float(os.getenv("TETO_MENSAL_AI_USD", os.getenv("TETO_MENSAL_ANTHROPIC_USD", "20.0"))),
                 "gasto_anthropic_mes_usd": custo_anthropic_mes,
                 "status": (
                     "estourado" if custo_anthropic_mes >= teto_anthropic
@@ -556,7 +558,7 @@ def usage_data():
 # Dashboard visual
 # ─────────────────────────────────────────────────────────────────────────────
 
-@app.get("/dashboard", response_class=HTMLResponse)
+@app.get("/dashboard", response_class=HTMLResponse, dependencies=[Depends(require_operator)])
 def dashboard():
     return HTMLResponse(content=DASHBOARD_HTML)
 
@@ -965,7 +967,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   <!-- Custo de API -->
   <div class="chart-card" style="margin-bottom:16px">
-    <div class="chart-title">Custo de API (Anthropic) — Bruno</div>
+    <div class="chart-title">Custo de IA — Bruno</div>
     <div id="custo-cards" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:16px;">
       <div class="loading"><div class="spinner"></div></div>
     </div>
@@ -1436,7 +1438,7 @@ setInterval(loadUsageData, 60000);
 # Monitor original (mantido intacto)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@app.get("/monitor", response_class=HTMLResponse)
+@app.get("/monitor", response_class=HTMLResponse, dependencies=[Depends(require_operator)])
 def monitor():
     """Painel de monitoramento de conversas em tempo real."""
     db = SessionLocal()

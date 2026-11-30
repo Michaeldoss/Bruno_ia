@@ -1,6 +1,5 @@
 import requests
 import asyncio
-import time
 import logging
 from app.config import get_settings
 
@@ -8,9 +7,9 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 
 SERASA_URL  = "https://netflexweb.com.br/serasaexperian/api/reports/"
-SERASA_CNPJ = "45024640000170"
-SERASA_KEY  = "8d97006023cbbc73980ad0b9c2b8ad0d"
-SERASA_HASH = "72f7043082613c85a7a23b686bd898bb"
+SERASA_CNPJ = settings.SERASA_CNPJ
+SERASA_KEY = settings.SERASA_KEY
+SERASA_HASH = settings.SERASA_HASH
 SERASA_DIST = "ABDATA"
 SERASA_API  = getattr(settings, "SERASA_ENV", "producao")
 
@@ -61,14 +60,6 @@ CIDADE_ESTADO = {
     "aracaju":"SE","porto velho":"RO","rio branco":"AC","boa vista":"RR",
 }
 
-# UFs para tentar — SP excluído pois retorna 404 nesta API
-TODAS_UFS = [
-    "SC","RS","PR","MG","RJ","BA","CE","GO","PE","AM",
-    "PA","MT","MS","ES","AL","PB","RN","PI","MA","SE",
-    "RO","AC","RR","AP","TO","DF","AC"
-]
-
-
 def _detectar_uf(phone: str = "", cidade: str = "") -> str:
     if cidade:
         uf = CIDADE_ESTADO.get(cidade.lower().strip())
@@ -85,82 +76,66 @@ def _detectar_uf(phone: str = "", cidade: str = "") -> str:
     return "SC"  # default: SC (maioria dos clientes Doss)
 
 
+def _tem_dados(data: dict) -> bool:
+    if not isinstance(data, dict) or data.get("error") or data.get("ERROR"):
+        return False
+    reports = data.get("reports")
+    if not isinstance(reports, list) or not reports or not isinstance(reports[0], dict):
+        return False
+    identification = reports[0].get("identificationReport")
+    return isinstance(identification, dict) and bool(identification.get("companyName"))
+
+
 def _uma_consulta(cnpj_clean: str, uf: str) -> dict:
-    """Faz UMA consulta à Serasa com a UF especificada."""
+    """One provider request. Never retry a potentially billable lookup automatically."""
+    if any(not HEADERS.get(k) or HEADERS[k] == "stub" for k in ("cnpj", "key", "hash")):
+        return {"error": "serasa_not_configured"}
     try:
-        params = {"clientWebhook": "RELATORIO_AVANCADO_TOP_SCORE_PJ"}
-        r = requests.post(
-            SERASA_URL,
-            params=params,
+        response = requests.post(
+            SERASA_URL, params={"clientWebhook": "RELATORIO_AVANCADO_TOP_SCORE_PJ"},
             headers=HEADERS,
             json={"typeDocument": "CNPJ", "documentNumber": cnpj_clean, "federalUnit": uf},
-            timeout=25
+            timeout=25, allow_redirects=False,
         )
-        if r.status_code != 200:
-            return {"error": f"http_{r.status_code}"}
-        data = r.json()
-        if isinstance(data, list):
-            data = {"reports": data}
+        if response.status_code != 200:
+            return {"error": f"http_{response.status_code}"}
+        data = response.json()
+    except requests.Timeout:
+        return {"error": "provider_timeout"}
+    except (requests.RequestException, ValueError):
+        return {"error": "provider_unavailable"}
+    if isinstance(data, list):
+        data = {"reports": data}
+    if not isinstance(data, dict):
+        return {"error": "invalid_provider_response"}
+    if data.get("error") or data.get("ERROR"):
+        return {"error": "provider_rejected"}
+    if _tem_dados(data):
+        report_document = str(data["reports"][0]["identificationReport"].get("documentNumber") or "")
+        if "".join(c for c in report_document if c.isdigit()) != cnpj_clean:
+            return {"error": "document_mismatch"}
         return data
-    except Exception as e:
-        return {"error": str(e)}
+    reports = data.get("reports")
+    first = reports[0] if isinstance(reports, list) and reports and isinstance(reports[0], dict) else {}
+    if str(first.get("code", "")) == "404" or "DOCUMENT_NOT_FOUND" in str(first.get("message", "")):
+        return {"error": "cnpj_nao_encontrado"}
+    return {"error": "invalid_provider_response"}
 
 
-def _e_not_found(data: dict) -> bool:
-    """Retorna True se a resposta indica CNPJ não encontrado nesta UF."""
-    if "error" in data:
-        return True
-    reports = data.get("reports", [])
-    if not reports:
-        return False
-    first = reports[0] if isinstance(reports[0], dict) else {}
-    code = str(first.get("code", ""))
-    msg  = first.get("message", "")
-    return code == "404" or "NOT_FOUND" in msg or "não preenchido" in msg.lower()
-
-
-def _tem_dados(data: dict) -> bool:
-    """Retorna True se a resposta tem dados reais de empresa."""
-    if "error" in data:
-        return False
-    reports = data.get("reports", [])
-    if not reports or not isinstance(reports[0], dict):
-        return False
-    first = reports[0]
-    # Verifica se tem nome da empresa (sinal de dados reais)
-    nome = first.get("identificationReport", {}).get("companyName", "")
-    return bool(nome)
-
-
-def _consultar_pj_sync(cnpj: str, phone: str = "", cidade: str = "") -> dict:
+def _consultar_pj_sync(cnpj: str, phone: str = "", cidade: str = "", estado: str = "") -> dict:
     cnpj_clean = "".join(c for c in cnpj if c.isdigit())
     if len(cnpj_clean) != 14:
         return {"error": "cnpj_invalido"}
-
-    # UF detectada primeiro na lista
-    uf_detectada = _detectar_uf(phone, cidade)
-    ufs = [uf_detectada] + [u for u in TODAS_UFS if u != uf_detectada]
-
-    for i, uf in enumerate(ufs):
-        if i > 0:
-            time.sleep(0.5)  # evita rate limit entre tentativas
-        logger.info(f"Serasa: tentando CNPJ {cnpj_clean} com UF={uf}")
-        data = _uma_consulta(cnpj_clean, uf)
-        if _tem_dados(data):
-            logger.info(f"Serasa: CNPJ {cnpj_clean} encontrado com UF={uf}")
-            return data
-        if not _e_not_found(data):
-            # Erro diferente de "não encontrado" — retorna sem tentar mais
-            logger.error(f"Serasa erro inesperado UF={uf}: {data}")
-            return data
-
-    logger.warning(f"Serasa: CNPJ {cnpj_clean} nao encontrado em nenhuma UF")
-    return {"error": "cnpj_nao_encontrado",
-            "message": "[ERROR][DOCUMENT_NOT_FOUND] Documento não encontrado na Serasa Experian."}
+    uf = estado.upper().strip() if estado else _detectar_uf(phone, cidade)
+    if uf not in set(DDD_ESTADO.values()):
+        return {"error": "uf_invalida"}
+    return _uma_consulta(cnpj_clean, uf)
 
 
 async def consultar_cnpj(cnpj: str, estado: str = "", phone: str = "", cidade: str = "") -> dict:
-    return await asyncio.to_thread(_consultar_pj_sync, cnpj, phone, cidade)
+    return await asyncio.to_thread(_consultar_pj_sync, cnpj, phone, cidade, estado)
+
+
 def _get_report(data: dict) -> dict:
     try:
         reports = data.get("reports", [])
