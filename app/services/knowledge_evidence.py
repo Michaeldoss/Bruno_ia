@@ -4,6 +4,7 @@ import json
 from uuid import UUID
 
 from app.services.memory_tenant import require_org
+from app.services.study_knowledge_evidence import study_evidence_current
 
 
 async def evidence_is_current(client, url, headers, row, *, org_id):
@@ -14,7 +15,7 @@ async def evidence_is_current(client, url, headers, row, *, org_id):
         return True  # Manually maintained sources follow the existing approval policy.
     try:
         source = json.loads(row.get("source_reference") or "")
-        if not isinstance(source, dict) or source.get("version") not in (1, 2) or source.get("org_id") != org_id:
+        if not isinstance(source, dict) or source.get("version") not in (1, 2, 3) or source.get("org_id") != org_id:
             return False
         conversation_id = str(UUID(source["conversation_id"]))
         evidence = source["evidence"]
@@ -103,4 +104,6 @@ async def evidence_is_current(client, url, headers, row, *, org_id):
                 return False
             if hashlib.sha256(text.encode()).hexdigest() != entry["sha256"]:
                 return False
+    if source.get("version") == 3:
+        return await study_evidence_current(client, url, headers, source, org_id)
     return True

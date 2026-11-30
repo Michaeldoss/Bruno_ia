@@ -17,6 +17,43 @@ TEXT = "O prazo pedido ainda nao foi aprovado."
 
 
 class SavedKnowledgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_study_audio_is_verified_without_transcribing(self):
+        for mode in ('ok', 'changed', 'media_changed', 'deleted', 'wrong_message', 'duplicate', 'missing_proof'):
+            with self.subTest(mode=mode):
+                source = {'version': 3, 'org_id': ORG, 'conversation_id': CONV,
+                          'evidence': [{'id': MID, 'sha256': hashlib.sha256(b'[audio]').hexdigest()}],
+                          'study_review': {'study_id': TID, 'job_id': TID, 'evidence': [{
+                              'message_id': MID, 'sha256': hashlib.sha256(TEXT.encode()).hexdigest(),
+                              'media_sha256': hashlib.sha256(b'https://test/audio.ogg').hexdigest()}]}}
+                if mode == 'missing_proof':
+                    source['study_review']['evidence'] = []
+                row = {'org_id': ORG, 'source_type': 'conversation_candidate', 'source_reference': json.dumps(source)}
+                def handler(req):
+                    p = req.url.params
+                    self.assertEqual(p['org_id'], 'eq.'+ORG)
+                    if req.url.path.endswith('conversations'):
+                        data = [{'id': CONV}]
+                    elif req.url.path.endswith('crm_history_study_sources'):
+                        self.assertEqual(p['conversation_id'], 'eq.'+CONV)
+                        self.assertEqual(p['study_id'], 'eq.'+TID)
+                        self.assertEqual(p['job_id'], 'eq.'+TID)
+                        self.assertEqual(p['status'], 'eq.read')
+                        self.assertEqual(p['kind'], 'eq.audio')
+                        data = [{'message_id': CONV if mode == 'wrong_message' else MID,
+                                 'source_text': 'alterado' if mode == 'changed' else TEXT}]
+                        if mode == 'duplicate':
+                            data *= 2
+                    elif p['select'] == 'id,media_url':
+                        self.assertEqual(p['deleted_at'], 'is.null')
+                        self.assertEqual(p['is_internal_note'], 'eq.false')
+                        data = [] if mode == 'deleted' else [{'id': MID, 'media_url':
+                            'https://test/changed' if mode == 'media_changed' else 'https://test/audio.ogg'}]
+                    else:
+                        data = [{'id': MID, 'content': '[audio]'}]
+                    return httpx.Response(200, json=data)
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                    self.assertEqual(await evidence_is_current(client, 'https://test', {}, row, org_id=ORG), mode == 'ok')
+
     async def test_audio_evidence_rechecks_hash_retention_and_tenant(self):
         for mode in ("ok", "changed", "deleted", "wrong_message"):
             with self.subTest(mode=mode):
