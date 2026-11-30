@@ -76,6 +76,9 @@ def health_check():
     return {
         "status": "online",
         "system": "DOSS AI BRAIN",
+        "text_ai_provider": "openai",
+        "text_ai_models": ["gpt-5-mini", "gpt-5-nano"],
+        "text_ai_configured": bool(settings.OPENAI_API_KEY and settings.OPENAI_API_KEY != "stub"),
         "environment": settings.ENVIRONMENT,
         "release": os.getenv("RENDER_GIT_COMMIT", "unknown")[:40],
         "memory_worker_alive": memory_worker_alive(),

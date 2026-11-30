@@ -3,7 +3,7 @@ import uuid
 import logging
 import asyncio
 from datetime import datetime
-from anthropic import AsyncAnthropic
+from app.services.openai_provider import OpenAITextClient
 from openai import OpenAI
 import docx
 from app.config import get_settings
@@ -43,7 +43,8 @@ from app.services.serasa_client import (
 )
 from app.core.media_catalog import find_media_for_message
 from app.services.campaigns import detectar_campanha, get_contexto_campanha, get_origem_campanha
-from app.services.usage_tracker import registrar_uso_anthropic, registrar_uso_whisper
+from app.services.usage_tracker import registrar_uso_whisper
+from app.services.ai_failure import failure_reply
 from app.services.company_knowledge import approved_knowledge_context
 
 # Uniplus: credencial corrigida e testada (02/08). Reativado por
@@ -70,10 +71,10 @@ async def _alertar_admin_saldo_insuficiente(erro) -> None:
         await twilio_service.send_whatsapp_message(
             to=_ADMIN_ALERT_PHONE,
             body=(
-                "⚠️ URGENTE: o Bruno IA parou de responder porque o "
-                "saldo da API da Anthropic acabou. Clientes estão "
+                "⚠️ URGENTE: o Bruno IA parou de responder porque a "
+                "API da OpenAI está sem crédito disponível. Clientes estão "
                 "mandando mensagem e não recebendo resposta agora. "
-                "Recarregue em console.anthropic.com o quanto antes."
+                "Confira o faturamento da API OpenAI."
             ),
         )
     except Exception as alert_error:
@@ -84,7 +85,7 @@ _ultimo_alerta_teto = {"quando": None}
 
 
 async def _alertar_admin_teto_mensal() -> None:
-    """Alerta 24/08: pedido de Michael pra travar gasto Anthropic em
+    """Alerta 24/08: pedido de Michael pra travar gasto de IA em
     US$20/mes. Diferente de saldo insuficiente (esse e sobre limite que
     o proprio Michael configurou, nao falta de credito real). Mesma
     ressalva: esse alerta via WhatsApp so entrega se Michael tiver
@@ -104,10 +105,10 @@ async def _alertar_admin_teto_mensal() -> None:
             to=_ADMIN_ALERT_PHONE,
             body=(
                 "🛑 Bruno IA atingiu o teto mensal de gasto que você configurou "
-                f"(US${os.getenv('TETO_MENSAL_ANTHROPIC_USD', '20')}). "
+                f"(US${os.getenv('TETO_MENSAL_AI_USD', '20')}). "
                 "Parei de responder por IA até o mês virar, pra não passar do limite. "
                 "Clientes novos vão precisar de atendimento manual até lá -- "
-                "ou aumente o teto (TETO_MENSAL_ANTHROPIC_USD no Render) se quiser continuar."
+                "ou aumente o teto (TETO_MENSAL_AI_USD no Render) se quiser continuar."
             ),
         )
     except Exception as alert_error:
@@ -117,8 +118,8 @@ from app.services.web_search_helper import precisa_buscar_concorrente, buscar_in
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
-MODEL_HAIKU  = "claude-haiku-4-5-20251001"
-MODEL_SONNET = "claude-sonnet-4-6"
+MODEL_GREETING  = "gpt-5-nano"
+MODEL_SALES = "gpt-5-mini"
 
 CIDADES_BR = [
     "joinville","jaragua do sul","blumenau","florianopolis","curitiba",
@@ -146,15 +147,15 @@ SIMPLE_KEYWORDS = [
 
 def choose_model(user_message: str, historico_count: int = 0) -> str:
     if historico_count > 0:
-        logger.info("Roteamento: SONNET (histórico existente)")
-        return MODEL_SONNET
+        logger.info("Roteamento: GPT-5 mini (histórico existente)")
+        return MODEL_SALES
     msg_lower = user_message.lower().strip()
     words = msg_lower.split()
     if len(words) <= 4 and any(kw in msg_lower for kw in SIMPLE_KEYWORDS):
-        logger.info("Roteamento: HAIKU (saudação inicial)")
-        return MODEL_HAIKU
-    logger.info("Roteamento: SONNET (primeira mensagem complexa)")
-    return MODEL_SONNET
+        logger.info("Roteamento: GPT-5 nano (saudação inicial)")
+        return MODEL_GREETING
+    logger.info("Roteamento: GPT-5 mini (primeira mensagem complexa)")
+    return MODEL_SALES
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +199,7 @@ DNA_SALES_TEXT = load_dna_sales(DOCS_DIR)
 # ---------------------------------------------------------------------------
 # System prompt HAIKU — mínimo, só para saudação inicial
 # ---------------------------------------------------------------------------
-SYSTEM_PROMPT_HAIKU = """Você é o Bruno, trabalha com equipamentos e insumos de impressão digital
+SYSTEM_PROMPT_GREETING = """Você é o Bruno, trabalha com equipamentos e insumos de impressão digital
 na Doss Group, em Joinville/SC. Está respondendo alguém que acabou de chegar no WhatsApp.
 
 Pensa em como você mesmo responderia um cliente que te chama do nada perguntando preço --
@@ -777,8 +778,8 @@ FIM DA BASE DE CONHECIMENTO
 # Clientes
 # ---------------------------------------------------------------------------
 client = (
-    AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-    if getattr(settings, "ANTHROPIC_API_KEY", "stub") != "stub"
+    OpenAITextClient(api_key=settings.OPENAI_API_KEY)
+    if getattr(settings, "OPENAI_API_KEY", "stub") != "stub"
     else None
 )
 
@@ -865,9 +866,6 @@ async def process_message_with_assistant(thread_id: str, user_message: str) -> l
 
 
 async def _process_message_with_assistant_impl(thread_id: str, user_message: str) -> list:
-    if not client or getattr(settings, "ANTHROPIC_API_KEY", "stub") == "stub":
-        return ["[STUB MODE] Anthropic Key ausente."]
-
     db = SessionLocal()
     try:
         lead = db.query(Lead).filter(Lead.thread_id == thread_id).first()
@@ -1387,7 +1385,7 @@ async def _process_message_with_assistant_impl(thread_id: str, user_message: str
         model = choose_model(user_message, historico_count)
 
         # ── Tabela de preços só para Sonnet ───────────────────────────────
-        if model == MODEL_SONNET:
+        if model == MODEL_SALES:
             try:
                 tabela_precos_dinamica = await asyncio.wait_for(
                     sheets_service.build_tabela_precos(), timeout=8.0
@@ -1398,8 +1396,8 @@ async def _process_message_with_assistant_impl(thread_id: str, user_message: str
             tabela_precos_dinamica = ""
 
         # ── System prompt por modelo ──────────────────────────────────────
-        if model == MODEL_HAIKU:
-            system_estatico = SYSTEM_PROMPT_HAIKU
+        if model == MODEL_GREETING:
+            system_estatico = SYSTEM_PROMPT_GREETING
         else:
             system_estatico = SYSTEM_PROMPT_BASE.format(
                 tabela_precos_dinamica=tabela_precos_dinamica,
@@ -1456,50 +1454,24 @@ async def _process_message_with_assistant_impl(thread_id: str, user_message: str
 
         system_dinamico += await approved_knowledge_context(user_message, org_id=BRUNO_DEPLOYMENT_ORG_ID)
 
-        # ── Cache na parte estática ────────────────────────────────────────
-        system_parts = [
-            {
-                "type": "text",
-                "text": system_estatico,
-                "cache_control": {"type": "ephemeral"}
-            }
-        ]
-        if system_dinamico.strip():
-            system_parts.append({"type": "text", "text": system_dinamico})
-
-        # ── Alerta de saldo insuficiente na API da Anthropic ────────────────
-        # Sem isso, quando o credito acaba a excecao sobe pro handler
-        # generico, o cliente recebe uma resposta ruim (ou nenhuma) e
-        # ninguem fica sabendo -- o lead se perde caladinho. Cooldown de
-        # 15 min pra nao floodar o WhatsApp se varios leads baterem o
-        # mesmo erro ao mesmo tempo.
+        # OpenAI only. Preserve the full business prompt and ordered conversation.
         try:
+            if client is None:
+                raise RuntimeError("openai_not_configured")
             response = await asyncio.wait_for(
                 client.messages.create(
-                    model=model,
-                    max_tokens=1024,
-                    temperature=0.4,
-                    system=system_parts,
+                    model=model, max_tokens=1024,
+                    system=system_estatico + "\n\n" + system_dinamico,
                     messages=messages,
-                ),
-                timeout=25.0
+                ), timeout=30.0,
             )
-        except asyncio.TimeoutError:
-            logger.error("Timeout Claude API")
-            return ["Pode repetir? Tive uma lentidão aqui."]
+            reply_text = response.content[0].text.strip()
         except Exception as api_error:
-            erro_texto = str(api_error).lower()
-            if "insufficient_balance" in erro_texto or "credit balance is too low" in erro_texto:
+            logger.error("[BRUNO OPENAI] Generation unavailable: %s", type(api_error).__name__)
+            if getattr(api_error, "code", "") == "insufficient_quota":
                 await _alertar_admin_saldo_insuficiente(api_error)
-                return ["Já te retorno, só um instante."]
-            raise
+            return failure_reply(db, phone)
 
-        if not response.content:
-            return ["Pode repetir?"]
-
-        registrar_uso_anthropic(model, response.usage, agente="bruno")
-
-        reply_text = response.content[0].text.strip()
         db.add(Conversation(phone=phone, role="assistant", content=reply_text))
         db.commit()
 

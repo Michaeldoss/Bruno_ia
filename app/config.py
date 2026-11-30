@@ -8,7 +8,6 @@ class Settings(BaseSettings):
 
     OPENAI_API_KEY: str = "stub"
     OPENAI_ASSISTANT_ID: str = "stub"
-    ANTHROPIC_API_KEY: str = "stub"
 
     # Uniplus ERP Integration
     UNIPLUS_ACCOUNT: str = "stub"

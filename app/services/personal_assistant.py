@@ -7,14 +7,14 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import httpx
-from anthropic import AsyncAnthropic
+from app.services.openai_provider import OpenAITextClient
 
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 TZ = ZoneInfo("America/Sao_Paulo")
-MODEL = os.getenv("MICHAEL_PERSONAL_MODEL", "claude-haiku-4-5-20251001")
+MODEL = os.getenv("MICHAEL_PERSONAL_MODEL", "gpt-5-nano")
 
 
 def normalize_phone(value: str) -> str:
@@ -39,8 +39,8 @@ def is_configured() -> bool:
         and os.getenv("MICHEL_CONTENT_INGEST_SECRET", "").strip()
         and os.getenv("MICHEL_CONTENT_SUPABASE_URL", "").strip()
         and os.getenv("MICHEL_CONTENT_PUBLISHABLE_KEY", "").strip()
-        and settings.ANTHROPIC_API_KEY
-        and settings.ANTHROPIC_API_KEY != "stub"
+        and settings.OPENAI_API_KEY
+        and settings.OPENAI_API_KEY != "stub"
     )
 
 
@@ -124,7 +124,7 @@ Regras:
 - nunca misture isso com Doss/CRM.
 
 Mensagem: {message}"""
-    client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+    client = OpenAITextClient(api_key=settings.OPENAI_API_KEY, agent="personal")
     result = await client.messages.create(
         model=MODEL,
         max_tokens=900,

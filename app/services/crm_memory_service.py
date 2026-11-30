@@ -26,12 +26,12 @@ from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from anthropic import AsyncAnthropic
+from app.services.openai_provider import OpenAITextClient
 from sqlalchemy import func
 
 from app.config import get_settings
 from app.models.database import SessionLocal, UsageLog
-from app.services.usage_tracker import (registrar_uso_anthropic, custo_anthropic_mes_atual,
+from app.services.usage_tracker import (custo_anthropic_mes_atual,
                                         TETO_MENSAL_ANTHROPIC_USD, LIMIAR_ECONOMIA_PCT)
 from app.services.learning_candidates import queue_learning_candidate, retire_conversation_learning
 from app.services.memory_tenant import require_org, require_conversation_org
@@ -45,10 +45,9 @@ logger = logging.getLogger(__name__)
 SUPABASE_URL = settings.SUPABASE_URL.rstrip("/")
 SUPABASE_KEY = settings.SUPABASE_SERVICE_ROLE_KEY
 ORG_ID = "dafa7ea5-08c4-44dd-886e-d58905fca38c"
-ANTHROPIC_KEY = getattr(settings, "ANTHROPIC_API_KEY", "")
 OPENAI_KEY = getattr(settings, "OPENAI_API_KEY", "")
 
-MODEL = "claude-haiku-4-5-20251001"
+MODEL = "gpt-5-nano"
 MONTHLY_BUDGET_BRL = float(os.getenv("CRM_AI_MONTHLY_BUDGET_BRL", "250"))
 USD_BRL_SAFETY_RATE = float(os.getenv("CRM_AI_USD_BRL", "6.00"))
 
@@ -102,9 +101,9 @@ MAX_DELTA_MESSAGES = int(os.getenv("CRM_AI_MAX_DELTA_MESSAGES", "40"))
 CONTEXT_MESSAGES = int(os.getenv("CRM_AI_CONTEXT_MESSAGES", "6"))
 MAX_OUTPUT_TOKENS = int(os.getenv("CRM_AI_MAX_OUTPUT_TOKENS", "650"))
 
-_anthropic = (
-    AsyncAnthropic(api_key=ANTHROPIC_KEY)
-    if ANTHROPIC_KEY and ANTHROPIC_KEY != "stub"
+_text_ai = (
+    OpenAITextClient(api_key=OPENAI_KEY, agent="crm_memory")
+    if OPENAI_KEY and OPENAI_KEY != "stub"
     else None
 )
 
@@ -483,8 +482,8 @@ async def _analyze_incremental(
     analysis_valid = False
     analysis_failure = None
     context_truncated = False
-    if not _anthropic or not history:
-        analysis_failure = "provider_not_configured" if not _anthropic else "empty_history"
+    if not _text_ai or not history:
+        analysis_failure = "provider_not_configured" if not _text_ai else "empty_history"
         result = fallback
         usage_data = {"input_tokens": 0, "output_tokens": 0, "model": MODEL, "used_ai": False}
     else:
@@ -530,7 +529,7 @@ MENSAGENS NOVAS E CONTEXTO IMEDIATO:
 {history}"""
         try:
             response = await asyncio.wait_for(
-                _anthropic.messages.create(
+                _text_ai.messages.create(
                     model=MODEL,
                     max_tokens=MAX_OUTPUT_TOKENS,
                     temperature=0.0,
@@ -539,7 +538,6 @@ MENSAGENS NOVAS E CONTEXTO IMEDIATO:
                 ),
                 timeout=45.0,
             )
-            registrar_uso_anthropic(MODEL, response.usage, agente="crm_memory")
             response_text = "".join(getattr(block, "text", "") for block in response.content)
             parsed = _safe_json(response_text)
             truncated = getattr(response, "stop_reason", "end_turn") == "max_tokens"

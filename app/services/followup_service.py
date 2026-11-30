@@ -14,7 +14,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 
 import httpx
-from anthropic import AsyncAnthropic
+from app.services.openai_provider import OpenAITextClient
 
 from app.config import get_settings
 from app.models.database import SessionLocal, LeadState, Conversation, Lead
@@ -59,9 +59,9 @@ AGENTES_HANDOFF = {
     "David": "a570720f-74cf-4de0-bb52-d8fafde8031a",
 }
 
-_anthropic = (
-    AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-    if getattr(settings, "ANTHROPIC_API_KEY", "stub") != "stub"
+_text_ai = (
+    OpenAITextClient(api_key=settings.OPENAI_API_KEY, agent="bruno_followup")
+    if getattr(settings, "OPENAI_API_KEY", "stub") != "stub"
     else None
 )
 
@@ -222,7 +222,7 @@ FALLBACKS = {
 
 
 async def _gerar_mensagem_followup(step: int, nome: str, produto: str, historico: str) -> str:
-    if not _anthropic:
+    if not _text_ai:
         return FALLBACKS.get(step, FALLBACKS[1])
 
     system = (
@@ -241,8 +241,8 @@ async def _gerar_mensagem_followup(step: int, nome: str, produto: str, historico
 
     try:
         response = await asyncio.wait_for(
-            _anthropic.messages.create(
-                model="claude-haiku-4-5-20251001",
+            _text_ai.messages.create(
+                model="gpt-5-nano",
                 max_tokens=100,
                 temperature=0.0,
                 system=system,
