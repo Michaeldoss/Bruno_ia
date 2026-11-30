@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # (80%) forca Haiku pra tudo (bem mais barato que Sonnet, ~5x); no teto
 # (100%) para de gerar resposta por IA e entrega pra humano, com aviso.
 # ---------------------------------------------------------------------------
-TETO_MENSAL_ANTHROPIC_USD = float(os.getenv("TETO_MENSAL_ANTHROPIC_USD", "20.0"))
+TETO_MENSAL_ANTHROPIC_USD = float(os.getenv("TETO_MENSAL_AI_USD", os.getenv("TETO_MENSAL_ANTHROPIC_USD", "20.0")))
 LIMIAR_ECONOMIA_PCT = float(os.getenv("LIMIAR_ECONOMIA_PCT", "0.80"))  # 80% do teto
 
 
@@ -40,7 +40,7 @@ def custo_anthropic_mes_atual(usar_cache: bool = True, falhar_em_erro: bool = Fa
         inicio_mes = agora.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         total = (
             db.query(UsageLog)
-            .filter(UsageLog.servico == "anthropic", UsageLog.created_at >= inicio_mes)
+            .filter(UsageLog.servico.in_(["anthropic", "openai"]), UsageLog.created_at >= inicio_mes)
             .with_entities(UsageLog.custo_usd)
             .all()
         )

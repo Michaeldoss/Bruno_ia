@@ -4,6 +4,7 @@ from twilio.twiml.messaging_response import MessagingResponse
 from app.services.twilio_client import twilio_service
 from app.services.openai_client import process_message_with_assistant, create_thread, transcribe_audio, get_typing_delay
 from app.services.finance_service import finance_service
+from app.services.ai_failure import FAILURE_REPLY
 from app.services.buffer_service import message_buffer
 from app.core.media_catalog import MEDIA_CATALOG
 from app.services.followup_service import resetar_followup
@@ -497,6 +498,9 @@ async def handle_async_response(
             fire_and_forget(log_message_to_crm(phone, user_message, is_from_contact=True))
 
         response_chunks = await process_message_with_assistant(thread_id, user_message)
+        if not response_chunks:
+            return
+
         first_message = True
         for chunk in response_chunks:
             if not first_message:
@@ -505,6 +509,9 @@ async def handle_async_response(
             await twilio_service.send_whatsapp_message(phone, chunk)
             fire_and_forget(log_message_to_crm(phone, chunk, is_from_contact=False))
             first_message = False
+
+        if response_chunks == [FAILURE_REPLY]:
+            return
 
         texto_combinado = (user_message or "") + " " + " ".join(response_chunks)
         resultados = find_all_media_for_text(texto_combinado)

@@ -3,7 +3,7 @@ Busca web para informações técnicas de máquinas concorrentes.
 Só dispara quando detecta marca concorrente + pergunta técnica — controla custo.
 """
 import logging
-from anthropic import AsyncAnthropic
+from app.services.openai_provider import OpenAITextClient
 
 logger = logging.getLogger(__name__)
 
@@ -73,10 +73,10 @@ def precisa_buscar_concorrente(user_message: str, conversa_recente: str = "") ->
     return None
 
 
-async def buscar_info_concorrente(client: AsyncAnthropic, marca: str, pergunta_cliente: str) -> str:
+async def buscar_info_concorrente(client: OpenAITextClient, marca: str, pergunta_cliente: str) -> str:
     try:
         response = await client.messages.create(
-            model="claude-sonnet-4-6",
+            model="gpt-5-mini",
             max_tokens=300,
             tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}],
             system=(
