@@ -13,11 +13,19 @@ from app.services.memory_tenant import require_org
 from app.services.knowledge_evidence import evidence_is_current
 
 logger = logging.getLogger(__name__)
+STOP_WORDS = set("para como quero voce voces isso essa esse esta este estou uma umas uns com sem por que qual quais meu minha meus minhas seu sua seus suas dos das nao sim tem pode sobre hoje ja".split())
 
 
 def _terms(text):
     normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
-    return set(re.findall(r"[a-z0-9]{3,}", normalized))
+    return set(re.findall(r"[a-z0-9]{3,}", normalized)) - STOP_WORDS
+
+
+def relevance(question, row):
+    terms = _terms(question)
+    # Match the subject, not incidental words in warnings and example scripts.
+    subject = " ".join(str(row.get(f) or "") for f in ("title", "product", "tags"))
+    return len(terms & _terms(subject))
 
 
 async def approved_knowledge_context(question, *, org_id):
@@ -40,10 +48,9 @@ async def approved_knowledge_context(question, *, org_id):
                 records = response.json()
                 if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
                     raise ValueError("Invalid knowledge response")
-                terms = _terms(question)
-                ranked = sorted(records, key=lambda row: len(terms & _terms(
-                    " ".join(str(row.get(field) or "") for field in ("title", "product", "category", "tags", "content"))
-                )), reverse=True)
+                ranked = sorted((row for row in records if row.get("org_id") == org_id
+                                 and relevance(question, row) > 0),
+                                key=lambda row: relevance(question, row), reverse=True)
                 candidates, budget = [], 6000
                 for row in ranked:
                     item = {key: row.get(key) for key in ("id", "title", "category", "product", "content")}

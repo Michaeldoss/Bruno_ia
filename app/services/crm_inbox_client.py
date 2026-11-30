@@ -755,6 +755,12 @@ async def buscar_memoria_ia(phone: str, *, org_id: str) -> Optional[dict]:
                 return None
             conversations_truncated = len(convs.json()) > 100
             conversation_ids = [c["id"] for c in convs.json()[:100]]
+            from app.services.saved_audio_context import saved_audio_sources
+            try:
+                audio_sources = await saved_audio_sources(client, SUPABASE_URL, _headers(),
+                    org_id=org_id, conversation_ids=conversation_ids)
+            except Exception:
+                audio_sources = []
 
             # 3. Analise mais recente de CADA uma dessas conversas (nao so
             # a mais recente entre todas -- uma conversa antiga com o
@@ -774,7 +780,7 @@ async def buscar_memoria_ia(phone: str, *, org_id: str) -> Optional[dict]:
                 headers=_headers(),
             )
             if mems.status_code != 200 or not isinstance(mems.json(), list) or not mems.json():
-                return None
+                return {"org_id": org_id, "retrieval_complete": False, "sources": audio_sources} if audio_sources else None
 
             records_truncated = len(mems.json()) > 100
             registros = mems.json()[:100]
@@ -820,7 +826,7 @@ async def buscar_memoria_ia(phone: str, *, org_id: str) -> Optional[dict]:
                              "recommended_action": row.get("recommended_action"),
                              "coverage": (row.get("raw_analysis") or {}).get("coverage")
                                          if isinstance(row.get("raw_analysis"), dict) else None}
-                            for row in analises],
+                            for row in analises] + audio_sources,
             }
     except Exception as e:
         logger.error("[CRM Inbox] Falha ao buscar memoria da IA: %s", type(e).__name__)
