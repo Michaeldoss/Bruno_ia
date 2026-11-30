@@ -404,11 +404,31 @@ class HistoryStudy:
         _state["sources"]+=1
         return source
 
+    async def idle_status(self):
+        # A deliberately paused study must not look like a broken/empty queue.
+        # Read only configuration metadata, scoped to the configured organizations.
+        from app.services.memory_readiness import configured_memory_organizations
+        organizations = configured_memory_organizations()
+        if not organizations:
+            _state.update(state="configuration_required", reason="no_organizations_configured")
+            return
+        studies = await self.rows("crm_history_studies", {
+            "org_id": "in.(" + ",".join(organizations) + ")",
+            "select": "status,enabled,reason", "order": "updated_at.desc", "limit": 20,
+        })
+        if not isinstance(studies, list):
+            raise StudyBlocked("invalid_study_status")
+        paused = [row for row in studies if row.get("status") == "paused" or not row.get("enabled")]
+        if studies and len(paused) == len(studies) and any(row.get("status") == "paused" for row in paused):
+            owner_pause = any(str(row.get("reason", "")).startswith("paused_by_owner") for row in paused)
+            _state.update(state="paused", reason="paused_by_owner" if owner_pause else "study_paused")
+        else:
+            _state.update(state="idle", reason="awaiting_eligible_work")
+
     async def tick(self):
         self.job=await self.rpc("claim")
         if not self.job:
-            if _state["state"] != "paused":
-                _state["state"]="idle"
+            await self.idle_status()
             return
         _state["state"]="studying"
         _state.pop("reason", None)
