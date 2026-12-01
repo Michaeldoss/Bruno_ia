@@ -11,6 +11,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 import httpx
+from functools import partial
+from app.services.uniplus_sale_payment import sale_payment
 
 ERP_ORIGIN = 'https://vzan-getcard01.getcard.uniplusweb.com'
 logger = logging.getLogger(__name__)
@@ -29,6 +31,7 @@ READ_RESOURCE_VERSIONS = {
     'saldo-estoque':'v1',
     'venda':'v2',
     'venda-item':'v2',
+    'documento-financeiro':'v1',
 }
 
 
@@ -135,7 +138,7 @@ class BridgeWorker:
         version = READ_RESOURCE_VERSIONS.get(resource)
         if version is None:
             raise BridgeFailure('resource_not_allowed')
-        if resource in ('venda','venda-item') and key is not None:
+        if resource in ('venda','venda-item','documento-financeiro') and key is not None:
             raise BridgeFailure('resource_key_not_allowed')
         path = '/public-api/' + version + '/' + resource + ('/'+code(key) if key is not None else '')
         token = await self.access_token()
@@ -371,6 +374,8 @@ class BridgeWorker:
             }
         if payload.get('purchase_sale_items') is True:
             items = await self.sale_items(customer,payload.get('purchase_sale_id'),job)
+            items['payment'] = await sale_payment(partial(self.read, 'documento-financeiro'),
+                                                  customer, items['sale_id'], items['items'])
             return {
                 'customer':project(entity,ENTITY_FIELDS),
                 'purchase_sale_items':items,

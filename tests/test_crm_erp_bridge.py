@@ -170,6 +170,21 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['item_count'],2)
         self.assertEqual(result['items'][0]['iditem'],1)
 
+    async def test_sale_items_survive_finance_failure(self):
+        self.job['payload']={'purchase_sale_items':True,'purchase_sale_id':'2'}
+        def handler(request):
+            if request.url.path.endswith('/venda-item'):
+                return httpx.Response(200,json=[{'idVenda':2,'iditem':1,'codigoCliente':'9001',
+                                      'codigoFilial':1,'emissao':'2026-10-16'}])
+            if request.url.path.endswith('/documento-financeiro'):
+                return httpx.Response(503)
+        self.override=handler
+        await self.worker.tick()
+        result=self.outcomes[-1]['result']['purchase_sale_items']
+        self.assertEqual(result['payment'],{'state':'unavailable'})
+        self.assertEqual(result['item_count'],1)
+        self.assertTrue(any(r.url.path.endswith('/documento-financeiro') for r in self.calls))
+
     async def test_fiscal_purchase_history_returns_sales_and_product_rows(self):
         self.job['payload']={'purchase_history':True,'purchase_history_limit':2}
         def handler(r):
