@@ -57,6 +57,27 @@ class DirectUniplusHistory(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await uniplus_client.list_customer_sale_items('276','x')
 
+    async def test_payment_is_attached_only_to_the_matching_sale(self):
+        def handle(request):
+            if request.url.path.endswith('/venda-item'):
+                return httpx.Response(200,json=[{'idVenda':5,'iditem':1,'codigoCliente':'90',
+                                      'codigoFilial':2,'emissao':'2026-10-16'}])
+            self.assertEqual(request.url.path,'/public-api/v1/documento-financeiro')
+            self.assertEqual(request.url.params['codigoEntidade.eq'],'90')
+            self.assertEqual(request.url.params['emissao.eq'],'2026-10-16')
+            title = {'codigoEntidade':90,'codigoFilial':2,'emissao':'2026-10-16','tipo':'R',
+                     'tipoOrigem':2,'idOrigem':5,'descricaoTipoDocumentoFinanceiro':'Duplicata - receber'}
+            return httpx.Response(200,json=[dict(title,id=1),dict(title,id=2),
+                dict(title,id=3,descricaoTipoDocumentoFinanceiro='Pix'),
+                dict(title,id=4,idOrigem=6,descricaoTipoDocumentoFinanceiro='Outra venda'),
+                dict(title,id=5,codigoFilial=3,descricaoTipoDocumentoFinanceiro='Outra filial'),
+                dict(title,id=6,tipoOrigem=0,descricaoTipoDocumentoFinanceiro='Outro tipo')])
+
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        with patch.object(uniplus_client,'_headers',AsyncMock(return_value={})), patch.object(uniplus_client.httpx,'AsyncClient',return_value=client):
+            result=await uniplus_client.list_customer_sale_items('90','5')
+        self.assertEqual(result['payment'],{'state':'found','titles':['Duplicata - receber','Pix']})
+
 
 if __name__ == '__main__':
     unittest.main()

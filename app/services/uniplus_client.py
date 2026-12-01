@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional, Dict, Any
 import httpx
 from app.config import get_settings
+from app.services.uniplus_sale_payment import sale_payment
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -532,6 +533,14 @@ async def list_customer_sale_items(customer_code: str, sale_id: str) -> Dict[str
         else:
             raise RuntimeError("erp_sale_item_pagination_limit")
 
+        async def read_finance(*, params):
+            response = await client.get(f"{UNIPLUS_BASE_URL}/public-api/v1/documento-financeiro",
+                                        headers=hdrs, params=params)
+            response.raise_for_status()
+            return response.json()
+
+        payment = await sale_payment(read_finance, customer, sale, rows_by_key.values())
+
     items = list(rows_by_key.values())
     items.sort(key=lambda row: int(row.get("iditem") or 0))
     return {
@@ -539,6 +548,7 @@ async def list_customer_sale_items(customer_code: str, sale_id: str) -> Dict[str
         "item_count": len(items),
         "items": items,
         "source": "uniplus_direct_v2_sale_items",
+        "payment": payment,
     }
 
 
