@@ -115,6 +115,7 @@ def duplicate_candidates(records, customer, requested_items, source_date):
 
 
 BRIDGE_CONTRACT = 'progressive_v1'
+PAYMENT_CONTRACT = 'sale_payment_v1'
 
 
 class BridgeWorker:
@@ -449,7 +450,9 @@ class BridgeWorker:
         return {'products':results,'entities':entities,'branch':branch,'stock_location':location}
 
     async def tick(self):
-        job = await self.rpc('claim', data={'bridge_contract':BRIDGE_CONTRACT})
+        job = await self.rpc('claim', data={'bridge_contract':PAYMENT_CONTRACT})
+        if not job:
+            job = await self.rpc('claim', data={'bridge_contract':BRIDGE_CONTRACT})
         if not job:
             _state['state']='idle'
             return
