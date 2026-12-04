@@ -58,3 +58,21 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
         for value in ['2026-02-30','../secret','2026-12-03&x=y',None]:
             self.job['payload']['date']=value
             with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
+
+    async def test_entry_history_requires_complete_daily_coverage(self):
+        def handle(request):
+            if request.url.host=='tenant.invalid':return httpx.Response(200,json=[{'org_id':'org'}])
+            day=request.url.params['data']
+            return httpx.Response(200,json=[{'codigoFilial':'2','codigoLocalEstoque':'2','codigoProduto':'1','quantidadeEntrada':1 if day=='2026-12-02' else 0}])
+        await self.client.aclose();self.client=httpx.AsyncClient(transport=httpx.MockTransport(handle));self.worker.client=self.client
+        self.job['payload']={'inventory_mode':'entry_history','start':'2026-12-01','end':'2026-12-03'}
+        result=(await inventory_read(self.worker,self.job))['inventory_entry_history']
+        self.assertTrue(result['complete']);self.assertEqual(result['days_checked'],3);self.assertEqual(result['latest_entries'],{'1':'2026-12-02'})
+        def failed(request):
+            if request.url.host=='tenant.invalid':return httpx.Response(200,json=[{'org_id':'org'}])
+            return httpx.Response(503,json={})
+        await self.client.aclose();self.client=httpx.AsyncClient(transport=httpx.MockTransport(failed));self.worker.client=self.client
+        result=(await inventory_read(self.worker,self.job))['inventory_entry_history']
+        self.assertFalse(result['complete']);self.assertEqual(result['days_checked'],0)
+        self.job['payload']['start']='2020-01-01'
+        with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
