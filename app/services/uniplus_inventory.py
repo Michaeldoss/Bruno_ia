@@ -63,7 +63,7 @@ async def inventory_read(worker,job):
             seen.add(code)
             hints={k:v for k,v in row.items() if re.search('estoque|minimo|maximo|seguran|saldo',k,re.I) and (v is None or type(v) in (str,int,float,bool))}
             products.append({'codigo':code,'nome':str(row.get('nome') or '')[:500], 'unidadeMedida':str(row.get('unidadeMedida') or '')[:30], 'inativo':row.get('inativo'), 'inventory_fields':hints})
-        return {'inventory_catalog':{'products':products,'offset':offset,'next_offset':offset+len(rows),'has_more':len(rows)==100,'branch':branch,'stock_location':location,'schema_fields':sorted(rows[0]) if rows else []}}
+        return {'inventory_catalog':{'products':products,'offset':offset,'next_offset':offset+1,'has_more':len(rows)==100,'branch':branch,'stock_location':location,'schema_fields':sorted(rows[0]) if rows else []}}
     if mode=='scope_probe':
         results=[]
         for name,path in SCOPES.items():

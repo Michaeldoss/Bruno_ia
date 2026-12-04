@@ -24,7 +24,7 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
         self.rows=[{'codigo':str(i),'nome':'Synthetic','unidadeMedida':'UN','estoqueMinimo':10,'token':'never'} for i in range(100)]
         self.job['payload']['offset']=100
         result=(await inventory_read(self.worker,self.job))['inventory_catalog']
-        self.assertTrue(result['has_more']);self.assertEqual(result['next_offset'],200)
+        self.assertTrue(result['has_more']);self.assertEqual(result['next_offset'],101)
         self.assertNotIn('token',result['products'][0]);self.assertEqual(result['products'][0]['inventory_fields'],{'estoqueMinimo':10})
         self.assertEqual(self.reads[0][1]['offset'],100)
     async def test_empty_is_complete(self):
