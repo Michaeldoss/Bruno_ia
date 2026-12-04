@@ -3,7 +3,7 @@ import json
 import unittest
 from types import SimpleNamespace
 import httpx
-from app.services.crm_erp_bridge import BRIDGE_CONTRACT, PAYMENT_CONTRACT, BridgeWorker, BridgeFailure, code, scalar_stock, order_summary
+from app.services.crm_erp_bridge import BRIDGE_CONTRACT, PAYMENT_CONTRACT, INVENTORY_CONTRACT, BridgeWorker, BridgeFailure, code, scalar_stock, order_summary
 
 class Values(unittest.TestCase):
     def test_codes(self):
@@ -60,7 +60,7 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         await self.worker.tick()
         claims=[json.loads(r.content)['p_data']['bridge_contract'] for r in self.calls
                 if r.url.host=='tenant.invalid' and json.loads(r.content)['p_operation']=='claim']
-        self.assertEqual(claims,[PAYMENT_CONTRACT,BRIDGE_CONTRACT])
+        self.assertEqual(claims,[PAYMENT_CONTRACT,BRIDGE_CONTRACT,INVENTORY_CONTRACT])
 
     async def test_purchase_history_limit_returns_bounded_order_details(self):
         self.job['payload']={'history_limit':12}
@@ -296,3 +296,4 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         await self.worker.tick();self.assertEqual(self.outcomes[-1]['error_code'],'erp_customer_mismatch')
 
 if __name__=='__main__':unittest.main()
+

@@ -1,0 +1,90 @@
+"""Bounded, read-only inventory discovery and balances. No ERP writes."""
+import asyncio
+import re
+from decimal import Decimal, InvalidOperation
+from app.services.uniplus_access_audit import require_global_read, ORIGIN
+
+CONTRACT = 'stock_inventory_v1'
+SCOPES = {
+ 'branches': '/public-api/v1/filiais',
+ 'branch': '/public-api/v1/filial',
+ 'locations': '/public-api/v1/locais-estoque',
+ 'location': '/public-api/v1/local-estoque',
+ 'stock': '/public-api/v1/estoque',
+ 'balances': '/public-api/v1/saldo-estoque',
+}
+IDENTITY_FIELDS = ('codigo','nome','descricao','inativo','codigoFilial','filial','codigoLocalEstoque','localEstoque','produto','codigoProduto','saldo','quantidade','estoqueMinimo','estoqueMaximo')
+
+def numeric_code(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9]{1,20}',value):
+        raise ValueError('invalid_inventory_code')
+    return value
+
+def number(value):
+    if isinstance(value,bool) or not isinstance(value,(str,int,float)):
+        raise ValueError('invalid_inventory_number')
+    try: result=Decimal(str(value))
+    except InvalidOperation: raise ValueError('invalid_inventory_number') from None
+    if not result.is_finite():raise ValueError('invalid_inventory_number')
+    return float(result)
+
+async def inventory_read(worker,job):
+    await require_global_read(worker,job)
+    payload=job.get('payload') or {}
+    mode=payload.get('inventory_mode')
+    branch=numeric_code(str(worker.settings.UNIPLUS_FILIAL))
+    location=numeric_code(str(worker.settings.UNIPLUS_LOCAL_ESTOQUE))
+    if mode=='catalog':
+        offset=payload.get('offset',0)
+        if type(offset) is not int or not 0<=offset<=1000000:raise ValueError('invalid_inventory_offset')
+        rows=await worker.read('produtos',params={'filial':branch,'limit':100,'offset':offset})
+        if not isinstance(rows,list) or len(rows)>100:raise ValueError('invalid_inventory_catalog')
+        products=[];seen=set()
+        for row in rows:
+            if not isinstance(row,dict):raise ValueError('invalid_inventory_product')
+            code=numeric_code(str(row.get('codigo','')).strip())
+            if code in seen:raise ValueError('duplicate_inventory_product')
+            seen.add(code)
+            hints={k:v for k,v in row.items() if re.search('estoque|minimo|maximo|seguran|saldo',k,re.I) and (v is None or type(v) in (str,int,float,bool))}
+            products.append({'codigo':code,'nome':str(row.get('nome') or '')[:500], 'unidadeMedida':str(row.get('unidadeMedida') or '')[:30], 'inativo':row.get('inativo'), 'inventory_fields':hints})
+        return {'inventory_catalog':{'products':products,'offset':offset,'next_offset':offset+len(rows),'has_more':len(rows)==100,'branch':branch,'stock_location':location,'schema_fields':sorted(rows[0]) if rows else []}}
+    if mode=='scope_probe':
+        results=[]
+        for name,path in SCOPES.items():
+            if not (await worker.rpc('heartbeat',job) or {}).get('ok'):raise ValueError('lease_lost')
+            token=await worker.access_token()
+            try:
+                response=await worker.client.get(ORIGIN+path,params={'limit':100,'offset':0},headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=15,follow_redirects=False)
+                result={'resource':name,'path':path,'http_status':response.status_code}
+                if response.is_success and len(response.content)<2000000:
+                    body=response.json()
+                    if isinstance(body,list):
+                        result.update(shape='list',count=len(body),fields=sorted(body[0]) if body and isinstance(body[0],dict) else [],rows=[{k:r[k] for k in IDENTITY_FIELDS if k in r and (r[k] is None or type(r[k]) in (str,int,float,bool))} for r in body[:100] if isinstance(r,dict)])
+                    elif isinstance(body,dict):result.update(shape='object',fields=sorted(body))
+                    else:result.update(shape='scalar')
+                results.append(result)
+            except Exception:results.append({'resource':name,'path':path,'state':'unavailable'})
+        return {'inventory_scope_probe':results,'configured_scope':{'branch':branch,'stock_location':location}}
+    if mode=='balances':
+        products=payload.get('product_codes')
+        scopes=payload.get('scopes') or [{'branch':branch,'stock_location':location}]
+        if not isinstance(products,list) or not 1<=len(products)<=100 or len(set(products))!=len(products):raise ValueError('invalid_inventory_products')
+        for code in products:numeric_code(code)
+        if not isinstance(scopes,list) or not 1<=len(scopes)<=20 or len(products)*len(scopes)>200:raise ValueError('invalid_inventory_scopes')
+        for scope in scopes:
+            if not isinstance(scope,dict):raise ValueError('invalid_inventory_scope')
+            numeric_code(scope.get('branch'));numeric_code(scope.get('stock_location'))
+        if len({(s['branch'],s['stock_location']) for s in scopes})!=len(scopes):raise ValueError('duplicate_inventory_scope')
+        semaphore=asyncio.Semaphore(4)
+        async def balance(code,scope):
+            async with semaphore:
+                row={'product_code':code,**scope}
+                try:
+                    value=await worker.read('saldo-estoque',params={'produto':code,'filial':scope['branch'],'localestoque':scope['stock_location']})
+                    row.update(quantity=number(value),state='ok')
+                except Exception:row.update(quantity=None,state='unavailable')
+                return row
+        if not (await worker.rpc('heartbeat',job) or {}).get('ok'):raise ValueError('lease_lost')
+        rows=await asyncio.wait_for(asyncio.gather(*(balance(code,scope) for code in products for scope in scopes)),timeout=180)
+        return {'inventory_balances':rows,'scopes':scopes}
+    raise ValueError('invalid_inventory_mode')

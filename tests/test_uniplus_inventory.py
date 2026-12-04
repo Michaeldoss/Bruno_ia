@@ -1,0 +1,50 @@
+import unittest
+from types import SimpleNamespace
+import httpx
+from app.services.uniplus_inventory import inventory_read, number
+
+class Inventory(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.requests=[];self.reads=[];self.rows=[];self.allowed=True
+        def handle(request):
+            self.requests.append(request)
+            return httpx.Response(200,json=[{'org_id':'org'}] if self.allowed else [])
+        self.client=httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        async def read(resource,key=None,params=None):
+            self.reads.append((resource,params))
+            if resource=='produtos':return self.rows
+            if params['produto']=='2':raise RuntimeError('synthetic unavailable')
+            return '8.25'
+        async def rpc(*args,**kwargs):return {'ok':True}
+        async def token():return 'synthetic'
+        self.worker=SimpleNamespace(client=self.client,headers={},settings=SimpleNamespace(SUPABASE_URL='https://tenant.invalid',UNIPLUS_FILIAL='2',UNIPLUS_LOCAL_ESTOQUE='2'),read=read,rpc=rpc,access_token=token)
+        self.job={'id':'job','org_id':'org','owner_id':'owner','payload':{'inventory_mode':'catalog'}}
+    async def asyncTearDown(self):await self.client.aclose()
+    async def test_catalog_pagination_and_projection(self):
+        self.rows=[{'codigo':str(i),'nome':'Synthetic','unidadeMedida':'UN','estoqueMinimo':10,'token':'never'} for i in range(100)]
+        self.job['payload']['offset']=100
+        result=(await inventory_read(self.worker,self.job))['inventory_catalog']
+        self.assertTrue(result['has_more']);self.assertEqual(result['next_offset'],200)
+        self.assertNotIn('token',result['products'][0]);self.assertEqual(result['products'][0]['inventory_fields'],{'estoqueMinimo':10})
+        self.assertEqual(self.reads[0][1]['offset'],100)
+    async def test_empty_is_complete(self):
+        result=(await inventory_read(self.worker,self.job))['inventory_catalog'];self.assertFalse(result['has_more'])
+    async def test_requires_global_authorization(self):
+        self.allowed=False
+        with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
+        self.assertEqual(self.reads,[])
+    async def test_duplicate_page_is_rejected(self):
+        self.rows=[{'codigo':'1'},{'codigo':'1'}]
+        with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
+    async def test_balance_failure_does_not_poison_other_items(self):
+        self.job['payload']={'inventory_mode':'balances','product_codes':['1','2'],'scopes':[{'branch':'2','stock_location':'3'}]}
+        rows=(await inventory_read(self.worker,self.job))['inventory_balances']
+        self.assertEqual(rows[0]['quantity'],8.25);self.assertEqual(rows[1]['quantity'],None);self.assertEqual(rows[1]['state'],'unavailable')
+        self.assertEqual(self.reads[0][1]['localestoque'],'3')
+    async def test_bounds_and_path_injection(self):
+        for payload in [{'inventory_mode':'catalog','offset':-1},{'inventory_mode':'balances','product_codes':['../1']},{'inventory_mode':'balances','product_codes':['1'],'scopes':[{'branch':'https://evil','stock_location':'2'}]}]:
+            self.job['payload']=payload
+            with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
+    def test_invalid_stock_not_zero(self):
+        for value in [None,True,'NaN','Infinity',{},[]]:
+            with self.assertRaises(ValueError):number(value)
