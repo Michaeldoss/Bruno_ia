@@ -34,6 +34,22 @@ async def inventory_read(worker,job):
     mode=payload.get('inventory_mode')
     branch=numeric_code(str(worker.settings.UNIPLUS_FILIAL))
     location=numeric_code(str(worker.settings.UNIPLUS_LOCAL_ESTOQUE))
+    if mode=='catalog_probe':
+        diagnostics=[]
+        for params in [None, {'limit':1}, {'limit':100,'offset':0}, {'codigo.gt':'0','limit':100,'offset':0}]:
+            token=await worker.access_token()
+            response=await worker.client.get(ORIGIN+'/public-api/v1/produtos',params=params,headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=25,follow_redirects=False)
+            out={'params':params,'http_status':response.status_code}
+            if len(response.content)<2000000:
+                try:
+                    body=response.json()
+                    if isinstance(body,list):out.update(shape='list',count=len(body),fields=sorted(body[0]) if body and isinstance(body[0],dict) else [])
+                    elif isinstance(body,dict):
+                        out['fields']=sorted(body)
+                        out['validation']={k:str(body[k])[:500] for k in ('message','mensagem','error','erro','errors','details') if k in body and not re.search('bearer|authorization|secret|token',str(body[k]),re.I)}
+                except ValueError:out['shape']='not_json'
+            diagnostics.append(out)
+        return {'inventory_catalog_diagnostics':diagnostics}
     if mode=='catalog':
         offset=payload.get('offset',0)
         if type(offset) is not int or not 0<=offset<=1000000:raise ValueError('invalid_inventory_offset')
