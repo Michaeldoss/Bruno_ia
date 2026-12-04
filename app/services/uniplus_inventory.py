@@ -1,6 +1,7 @@
 """Bounded, read-only inventory discovery and balances. No ERP writes."""
 import asyncio
 import re
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from app.services.uniplus_access_audit import require_global_read, ORIGIN
 
@@ -34,6 +35,21 @@ async def inventory_read(worker,job):
     mode=payload.get('inventory_mode')
     branch=numeric_code(str(worker.settings.UNIPLUS_FILIAL))
     location=numeric_code(str(worker.settings.UNIPLUS_LOCAL_ESTOQUE))
+    if mode=='movement_probe':
+        day=payload.get('date')
+        if not isinstance(day,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',day):raise ValueError('invalid_inventory_date')
+        date.fromisoformat(day)
+        params={'data':day,'codigoFilial':branch,'codigoLocalEstoque':location,'limit':100,'offset':0}
+        token=await worker.access_token()
+        response=await worker.client.get(ORIGIN+'/public-api/v2/movimentacao-estoque',params=params,headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=25,follow_redirects=False)
+        out={'http_status':response.status_code,'date':day,'branch':branch,'stock_location':location}
+        if len(response.content)>2000000:raise ValueError('movement_probe_too_large')
+        try:body=response.json()
+        except ValueError:return {'inventory_movement_probe':{**out,'shape':'not_json'}}
+        if isinstance(body,list):
+            out.update(shape='list',count=len(body),fields=sorted(body[0]) if body and isinstance(body[0],dict) else [],sample=[{k:v for k,v in row.items() if re.search('codigo|data|quant|tipo|natureza|operacao|entrada|saida|cancel|documento|origem',k,re.I) and not re.search('token|secret|authorization',k,re.I) and (v is None or type(v) in (str,int,float,bool))} for row in body[:3] if isinstance(row,dict)])
+        elif isinstance(body,dict):out.update(shape='object',fields=sorted(body),validation={k:str(body[k])[:500] for k in ('message','mensagem','error','erro','errors','details') if k in body and not re.search('bearer|authorization|secret|token',str(body[k]),re.I)})
+        return {'inventory_movement_probe':out}
     if mode=='catalog_probe':
         diagnostics=[]
         for params in [None, {'limit':1}, {'limit':100,'offset':0}, {'codigo.gt':'0','limit':100,'offset':0}]:
