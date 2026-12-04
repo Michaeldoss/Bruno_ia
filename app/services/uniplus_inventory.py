@@ -37,7 +37,7 @@ async def inventory_read(worker,job):
     if mode=='catalog':
         offset=payload.get('offset',0)
         if type(offset) is not int or not 0<=offset<=1000000:raise ValueError('invalid_inventory_offset')
-        rows=await worker.read('produtos',params={'filial':branch,'limit':100,'offset':offset})
+        rows=await worker.read('produtos',params={'limit':100,'offset':offset})
         if not isinstance(rows,list) or len(rows)>100:raise ValueError('invalid_inventory_catalog')
         products=[];seen=set()
         for row in rows:
