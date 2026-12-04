@@ -48,3 +48,13 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
     def test_invalid_stock_not_zero(self):
         for value in [None,True,'NaN','Infinity',{},[]]:
             with self.assertRaises(ValueError):number(value)
+
+    async def test_movement_probe_date_and_fixed_route(self):
+        self.job['payload']={'inventory_mode':'movement_probe','date':'2026-12-03'}
+        await inventory_read(self.worker,self.job)
+        self.assertEqual(self.requests[-1].url.path,'/public-api/v2/movimentacao-estoque')
+        self.assertEqual(self.requests[-1].url.params['data'],'2026-12-03')
+        self.assertEqual(self.requests[-1].method,'GET')
+        for value in ['2026-02-30','../secret','2026-12-03&x=y',None]:
+            self.job['payload']['date']=value
+            with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
