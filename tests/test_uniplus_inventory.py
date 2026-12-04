@@ -76,3 +76,28 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result['complete']);self.assertEqual(result['days_checked'],0)
         self.job['payload']['start']='2020-01-01'
         with self.assertRaises(ValueError):await inventory_read(self.worker,self.job)
+
+    async def test_demand_includes_zero_days_and_requires_complete_data(self):
+        def handle(request):
+            if request.url.host=='tenant.invalid':return httpx.Response(200,json=[{'org_id':'org'}])
+            rows=[] if request.url.params['data']!='2026-12-02' else [{'codigoFilial':'2','codigoLocalEstoque':'2','codigoProduto':'1','quantidadeEntrada':0,'quantidadeSaida':9}]
+            return httpx.Response(200,json=rows)
+        await self.client.aclose();self.client=httpx.AsyncClient(transport=httpx.MockTransport(handle));self.worker.client=self.client
+        self.job['payload']={'inventory_mode':'demand_history','start':'2026-12-01','end':'2026-12-03'}
+        result=(await inventory_read(self.worker,self.job))['inventory_demand_history']
+        self.assertTrue(result['complete']);row=result['products']['1']
+        self.assertEqual(row['daily_mean'],3);self.assertEqual(row['weekly_mean'],21);self.assertEqual(row['monthly_30_mean'],90)
+        self.assertEqual(row['days_with_outgoing'],1);self.assertEqual(row['daily_stddev'],27**.5)
+        def broken(request):
+            if request.url.host=='tenant.invalid':return httpx.Response(200,json=[{'org_id':'org'}])
+            return httpx.Response(200,json=[{'codigoFilial':'2','codigoLocalEstoque':'2','codigoProduto':'1','quantidadeEntrada':0,'quantidadeSaida':None}])
+        await self.client.aclose();self.client=httpx.AsyncClient(transport=httpx.MockTransport(broken));self.worker.client=self.client
+        result=(await inventory_read(self.worker,self.job))['inventory_demand_history']
+        self.assertFalse(result['complete']);self.assertEqual(result['products'],{})
+
+    async def test_replenishment_probe_fixed_read_only_routes(self):
+        self.job['payload']={'inventory_mode':'replenishment_probe','url':'https://evil.invalid'}
+        result=await inventory_read(self.worker,self.job)
+        self.assertEqual(len(result['inventory_replenishment_probe']),7)
+        self.assertTrue(all(r.method=='GET' for r in self.requests))
+        self.assertFalse(any(r.url.host=='evil.invalid' for r in self.requests))

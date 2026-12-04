@@ -1,6 +1,7 @@
 """Bounded, read-only inventory discovery and balances. No ERP writes."""
 import asyncio
 import re
+import math
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from app.services.uniplus_access_audit import require_global_read, ORIGIN
@@ -35,7 +36,7 @@ async def inventory_read(worker,job):
     mode=payload.get('inventory_mode')
     branch=numeric_code(str(worker.settings.UNIPLUS_FILIAL))
     location=numeric_code(str(worker.settings.UNIPLUS_LOCAL_ESTOQUE))
-    if mode=='entry_history':
+    if mode in ('entry_history','demand_history'):
         start=payload.get('start');end=payload.get('end')
         if any(not isinstance(d,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',d) for d in (start,end)):raise ValueError('invalid_inventory_dates')
         first=date.fromisoformat(start);last=date.fromisoformat(end)
@@ -51,22 +52,63 @@ async def inventory_read(worker,job):
                     if len(response.content)>4000000:raise ValueError('movement_response_too_large')
                     rows=response.json()
                     if not isinstance(rows,list) or len(rows)>20000:raise ValueError('invalid_movement_list')
-                    entries=[]
+                    entries=[];exits={}
                     for row in rows:
                         if not isinstance(row,dict) or str(row.get('codigoFilial'))!=branch or str(row.get('codigoLocalEstoque'))!=location:raise ValueError('movement_scope_mismatch')
                         code=numeric_code(str(row.get('codigoProduto','')))
                         quantity=number(row.get('quantidadeEntrada'))
                         if quantity<0:raise ValueError('invalid_entry_quantity')
                         if quantity>0:entries.append(code)
-                    return day,entries,True
-                except Exception:return day,[],False
+                        if mode=='demand_history':
+                            outgoing=number(row.get('quantidadeSaida'))
+                            if outgoing<0 or code in exits:raise ValueError('invalid_daily_outgoing')
+                            exits[code]=outgoing
+                    return day,entries,exits,True
+                except Exception:return day,[],{},False
         if not (await worker.rpc('heartbeat',job) or {}).get('ok'):raise ValueError('lease_lost')
         results=await asyncio.wait_for(asyncio.gather(*(one(d) for d in days)),timeout=180)
-        failed=[d for d,entries,ok in results if not ok]
+        failed=[d for d,entries,exits,ok in results if not ok]
         latest={}
-        for day,entries,ok in results:
+        for day,entries,exits,ok in results:
             for code in entries:latest[code]=max(latest.get(code,day),day)
+        if mode=='demand_history':
+            codes={code for _,_,exits,_ in results for code in exits}
+            stats={}
+            if not failed:
+                for code in sorted(codes):
+                    values=[exits.get(code,0) for _,_,exits,_ in results]
+                    total=sum(values);mean=total/len(days)
+                    stats[code]={'total_outgoing':total,'daily_mean':mean,'weekly_mean':mean*7,'monthly_30_mean':mean*30,
+                        'daily_stddev':math.sqrt(sum((v-mean)**2 for v in values)/(len(days)-1)) if len(days)>1 else 0,
+                        'days_with_outgoing':sum(v>0 for v in values),'max_daily':max(values),
+                        'last_7_total':sum(values[-7:]),'last_30_total':sum(values[-30:])}
+            return {'inventory_demand_history':{'start':start,'end':end,'branch':branch,'stock_location':location,
+                'complete':not failed,'days_expected':len(days),'days_checked':len(days)-len(failed),
+                'failed_days':failed,'basis':'gross_stock_outgoing_calendar_days','products':stats}}
         return {'inventory_entry_history':{'start':start,'end':end,'branch':branch,'stock_location':location,'complete':not failed,'days_expected':len(days),'days_checked':len(days)-len(failed),'failed_days':failed,'latest_entries':latest}}
+    if mode=='replenishment_probe':
+        # Fixed read-only routes. Return schemas only; never headers, tokens or financial payloads.
+        paths=['/public-api/v1/pedidos-compra','/public-api/v2/pedido-compra',
+               '/public-api/v1/pedido-compra-item','/public-api/v1/pedidos-compra-itens',
+               '/public-api/v1/nota-fiscal-entrada','/public-api/v2/compra',
+               '/public-api/v1/produtos/221836']
+        diagnostics=[]
+        for path in paths:
+            if not (await worker.rpc('heartbeat',job) or {}).get('ok'):raise ValueError('lease_lost')
+            try:
+                token=await worker.access_token()
+                response=await worker.client.get(ORIGIN+path,params={'limit':1,'offset':0,'filial':branch},headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=15,follow_redirects=False)
+                out={'path':path,'http_status':response.status_code}
+                if response.is_success and len(response.content)<2000000:
+                    body=response.json();row=body[0] if isinstance(body,list) and body else body
+                    out['shape']='list' if isinstance(body,list) else 'object'
+                    if isinstance(row,dict):
+                        out['fields']=sorted(row)
+                        out['nested_fields']={k:sorted(v[0] if isinstance(v,list) and v and isinstance(v[0],dict) else v) for k,v in row.items() if isinstance(v,dict) or (isinstance(v,list) and v and isinstance(v[0],dict))}
+                        out['inventory_fields']={k:v for k,v in row.items() if re.search('estoque|minimo|maximo|seguran|prazo',k,re.I) and (v is None or type(v) in (str,int,float,bool))}
+                diagnostics.append(out)
+            except Exception:diagnostics.append({'path':path,'state':'unavailable'})
+        return {'inventory_replenishment_probe':diagnostics}
     if mode=='movement_probe':
         day=payload.get('date')
         if not isinstance(day,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',day):raise ValueError('invalid_inventory_date')
