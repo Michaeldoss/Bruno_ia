@@ -1,7 +1,7 @@
 """Bounded, read-only inventory discovery and balances. No ERP writes."""
 import asyncio
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from app.services.uniplus_access_audit import require_global_read, ORIGIN
 
@@ -35,6 +35,38 @@ async def inventory_read(worker,job):
     mode=payload.get('inventory_mode')
     branch=numeric_code(str(worker.settings.UNIPLUS_FILIAL))
     location=numeric_code(str(worker.settings.UNIPLUS_LOCAL_ESTOQUE))
+    if mode=='entry_history':
+        start=payload.get('start');end=payload.get('end')
+        if any(not isinstance(d,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',d) for d in (start,end)):raise ValueError('invalid_inventory_dates')
+        first=date.fromisoformat(start);last=date.fromisoformat(end)
+        if not 0<=(last-first).days<=100:raise ValueError('invalid_inventory_window')
+        days=[(first+timedelta(days=i)).isoformat() for i in range((last-first).days+1)]
+        semaphore=asyncio.Semaphore(3)
+        async def one(day):
+            async with semaphore:
+                try:
+                    token=await worker.access_token()
+                    response=await worker.client.get(ORIGIN+'/public-api/v2/movimentacao-estoque',params={'data':day,'codigoFilial':branch,'codigoLocalEstoque':location},headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=25,follow_redirects=False)
+                    response.raise_for_status()
+                    if len(response.content)>4000000:raise ValueError('movement_response_too_large')
+                    rows=response.json()
+                    if not isinstance(rows,list) or len(rows)>20000:raise ValueError('invalid_movement_list')
+                    entries=[]
+                    for row in rows:
+                        if not isinstance(row,dict) or str(row.get('codigoFilial'))!=branch or str(row.get('codigoLocalEstoque'))!=location:raise ValueError('movement_scope_mismatch')
+                        code=numeric_code(str(row.get('codigoProduto','')))
+                        quantity=number(row.get('quantidadeEntrada'))
+                        if quantity<0:raise ValueError('invalid_entry_quantity')
+                        if quantity>0:entries.append(code)
+                    return day,entries,True
+                except Exception:return day,[],False
+        if not (await worker.rpc('heartbeat',job) or {}).get('ok'):raise ValueError('lease_lost')
+        results=await asyncio.wait_for(asyncio.gather(*(one(d) for d in days)),timeout=180)
+        failed=[d for d,entries,ok in results if not ok]
+        latest={}
+        for day,entries,ok in results:
+            for code in entries:latest[code]=max(latest.get(code,day),day)
+        return {'inventory_entry_history':{'start':start,'end':end,'branch':branch,'stock_location':location,'complete':not failed,'days_expected':len(days),'days_checked':len(days)-len(failed),'failed_days':failed,'latest_entries':latest}}
     if mode=='movement_probe':
         day=payload.get('date')
         if not isinstance(day,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',day):raise ValueError('invalid_inventory_date')
