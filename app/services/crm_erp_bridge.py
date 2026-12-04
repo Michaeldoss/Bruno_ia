@@ -116,6 +116,7 @@ def duplicate_candidates(records, customer, requested_items, source_date):
 
 BRIDGE_CONTRACT = 'progressive_v1'
 PAYMENT_CONTRACT = 'sale_payment_v1'
+INVENTORY_CONTRACT = 'stock_inventory_v1'
 
 
 class BridgeWorker:
@@ -454,12 +455,17 @@ class BridgeWorker:
         if not job:
             job = await self.rpc('claim', data={'bridge_contract':BRIDGE_CONTRACT})
         if not job:
+            job = await self.rpc('claim', data={'bridge_contract':INVENTORY_CONTRACT})
+        if not job:
             _state['state']='idle'
             return
         start=time.monotonic()
         _state['state']='reading'
         try:
-            if job['kind']=='inspect':
+            if (job.get('payload') or {}).get('bridge_contract') == INVENTORY_CONTRACT and job['kind']=='catalog':
+                from app.services.uniplus_inventory import inventory_read
+                result = await inventory_read(self, job)
+            elif job['kind']=='inspect':
                 result = await self.inspect(job)
             elif job['kind']=='catalog':
                 result = await self.catalog(job)
@@ -526,3 +532,4 @@ async def stop_erp_bridge():
 
 def erp_bridge_status():
     return {**_state,'task_alive':bool(_task and not _task.done())}
+
