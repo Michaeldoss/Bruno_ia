@@ -21,6 +21,9 @@ EXTENSIONS = {"audio/ogg": "ogg", "audio/opus": "ogg", "audio/mpeg": "mp3",
               "audio/flac": "flac", "application/octet-stream": "ogg"}
 _task = None
 _state = {"state": "stopped", "completed": 0, "failed": 0}
+ACCOUNT_ERRORS = ('insufficient_quota', 'billing_hard_limit_reached',
+                  'billing_not_active', 'invalid_api_key')
+ACCOUNT_REASONS = tuple('provider_' + code for code in ACCOUNT_ERRORS)
 
 
 class InvalidAudio(ValueError):
@@ -30,17 +33,20 @@ class InvalidAudio(ValueError):
 def transcription_failure(response):
     """Keep an actionable, allowlisted error code; never persist provider bodies."""
     status = response.status_code
-    code = None
     try:
         error = response.json().get('error')
-        if isinstance(error, dict):
-            code = error.get('code') or error.get('type')
     except (ValueError, AttributeError):
-        pass
-    if code in ('insufficient_quota', 'billing_hard_limit_reached', 'billing_not_active'):
-        return 'provider_' + code, False
-    if code in ('rate_limit_exceeded', 'invalid_api_key', 'model_not_found'):
-        return 'provider_' + code, status == 429 or status >= 500
+        error = None
+    if isinstance(error, dict):
+        # An unrecognized code must not mask a known type. Account restrictions
+        # take precedence over a generic rate-limit label in the other field.
+        markers = (error.get('code'), error.get('type'))
+        for code in ACCOUNT_ERRORS:
+            if code in markers:
+                return 'provider_' + code, False
+        for code in ('rate_limit_exceeded', 'model_not_found'):
+            if code in markers:
+                return 'provider_' + code, status == 429 or status >= 500
     return 'provider_http_' + str(status), status == 429 or status >= 500
 
 
@@ -123,13 +129,16 @@ class AudioWorker:
         now = time.monotonic()
         if now >= self.pause_until:
             self.failures += 1
+            self.pause_reason = None
         wait = provider_wait(response, self.failures)
-        if reason in ('provider_insufficient_quota', 'provider_billing_hard_limit_reached',
-                      'provider_billing_not_active', 'provider_invalid_api_key'):
+        if reason in ACCOUNT_REASONS:
             wait = max(wait, 3600)
-        if now + wait > self.pause_until:
-            self.pause_until = now + wait
+        # Parallel requests can finish out of order. Keep the longest pause
+        # without losing a more specific account error from the same outage.
+        if (not self.pause_reason or self.pause_reason.startswith('provider_http_')
+                or reason in ACCOUNT_REASONS):
             self.pause_reason = reason
+        self.pause_until = max(self.pause_until, now + wait)
         logger.warning('[CRM AUDIO] %s. Backing off for %d seconds', reason, wait)
 
 
@@ -235,12 +244,12 @@ class AudioWorker:
                 result.update(p_error='media_http_' + str(status), p_retry=status == 429 or status >= 500)
             else:
                 reason, retry = transcription_failure(exc.response)
-                if exc.response.status_code in (401, 429) or reason in (
-                        'provider_insufficient_quota', 'provider_billing_hard_limit_reached', 'provider_billing_not_active'):
+                if exc.response.status_code in (401, 429) or reason in ACCOUNT_REASONS:
                     self.throttle(exc.response, reason)
                 result.update(p_error=reason, p_retry=retry)
         except (httpx.RequestError, TimeoutError):
-            result.update(p_error="provider_connection_failed", p_retry=True)
+            reason = "media_connection_failed" if request_stage == "media" else "provider_connection_failed"
+            result.update(p_error=reason, p_retry=True)
         except Exception:
             result.update(p_error="audio_processing_failed", p_retry=False)
         # Persist the result again, not the paid transcription, if storage briefly fails.
