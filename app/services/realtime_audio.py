@@ -3,6 +3,8 @@ import asyncio
 import base64
 import binascii
 import logging
+import time
+from email.utils import parsedate_to_datetime
 import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
@@ -40,6 +42,18 @@ def transcription_failure(response):
     if code in ('rate_limit_exceeded', 'invalid_api_key', 'model_not_found'):
         return 'provider_' + code, status == 429 or status >= 500
     return 'provider_http_' + str(status), status == 429 or status >= 500
+
+
+def provider_wait(response, failures):
+    """Delay new reservations on this provider key, including Retry-After dates."""
+    default = min(3600, 300 * 2 ** min(4, max(0, failures - 1)))
+    raw = response.headers.get('Retry-After', '').strip()
+    try:
+        seconds = int(raw) if raw.isdigit() else (
+            parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()
+    except (ValueError, TypeError, OverflowError):
+        return default
+    return max(default, min(86400, seconds))
 
 
 def media_source(value, supabase_url):
@@ -100,6 +114,24 @@ class AudioWorker:
         self.openai_key = openai_key
         self.organizations = [str(UUID(value)) for value in organizations]
         self.usage = usage
+        self.pause_until = 0
+        self.failures = 0
+        self.pause_reason = None
+
+    def throttle(self, response, reason):
+        # The three jobs in a batch share a key. Count one outage per batch.
+        now = time.monotonic()
+        if now >= self.pause_until:
+            self.failures += 1
+        wait = provider_wait(response, self.failures)
+        if reason in ('provider_insufficient_quota', 'provider_billing_hard_limit_reached',
+                      'provider_billing_not_active', 'provider_invalid_api_key'):
+            wait = max(wait, 3600)
+        if now + wait > self.pause_until:
+            self.pause_until = now + wait
+            self.pause_reason = reason
+        logger.warning('[CRM AUDIO] %s. Backing off for %d seconds', reason, wait)
+
 
     async def request(self, method, table, *, params=None, body=None, prefer=None):
         headers = {**self.headers}
@@ -188,6 +220,8 @@ class AudioWorker:
             if not transcript or len(transcript) > 100000:
                 raise InvalidAudio("empty_or_oversized_transcript")
             result["p_text"] = transcript
+            if time.monotonic() >= self.pause_until:
+                self.failures = 0
             if self.usage:
                 try:
                     await asyncio.to_thread(self.usage, agente="crm_audio", segundos_audio=float(data.get("duration") or 0))
@@ -201,6 +235,9 @@ class AudioWorker:
                 result.update(p_error='media_http_' + str(status), p_retry=status == 429 or status >= 500)
             else:
                 reason, retry = transcription_failure(exc.response)
+                if exc.response.status_code in (401, 429) or reason in (
+                        'provider_insufficient_quota', 'provider_billing_hard_limit_reached', 'provider_billing_not_active'):
+                    self.throttle(exc.response, reason)
                 result.update(p_error=reason, p_retry=retry)
         except (httpx.RequestError, TimeoutError):
             result.update(p_error="provider_connection_failed", p_retry=True)
@@ -223,11 +260,20 @@ class AudioWorker:
     async def tick(self):
         processed = 0
         for org_id in self.organizations:
+            if time.monotonic() < self.pause_until:
+                break
             jobs = await self.claim(org_id)
             if jobs:
                 processed += len(jobs)
                 await asyncio.gather(*(self.process(org_id, job) for job in jobs))
-        _state["state"] = "running"
+        remaining = self.pause_until - time.monotonic()
+        if remaining > 0:
+            _state.update(state="provider_paused", provider_error=self.pause_reason,
+                          retry_at=(datetime.now(timezone.utc) + timedelta(seconds=remaining)).isoformat())
+        else:
+            _state.pop("provider_error", None)
+            _state.pop("retry_at", None)
+            _state["state"] = "running"
         return processed
 
 

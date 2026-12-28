@@ -163,5 +163,56 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await worker.tick(), 0)
 
 
+class ProviderLimits(unittest.IsolatedAsyncioTestCase):
+    async def test_limit_preserves_queue_until_provider_deadline_then_recovers(self):
+        calls, writes = [], []
+        import json
+        async def transport(request):
+            if request.url.host == "api.openai.com":
+                calls.append(1)
+                if len(calls) == 1:
+                    return httpx.Response(429, headers={"Retry-After": "640"}, text="do not persist")
+                return httpx.Response(200, json={"text": "teste"})
+            writes.append(json.loads(request.content))
+            return httpx.Response(200, json=[{"id": "saved"}])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            worker = audio.AudioWorker(client, supabase_url="https://crm.supabase.co", service_key="test",
+                                       openai_key="test", organizations=[ORG])
+            worker.claim = AsyncMock(return_value=[JOB])
+            with patch.object(audio, 'time') as clock:
+                clock.monotonic.return_value = 10
+                self.assertEqual(await worker.tick(), 1)
+                self.assertEqual(writes[0]["status"], "rt_waiting_1")
+                self.assertEqual(audio.audio_worker_status()["provider_error"], "provider_http_429")
+                clock.monotonic.return_value = 649
+                self.assertEqual(await worker.tick(), 0)
+                self.assertEqual(worker.claim.await_count, 1)
+                clock.monotonic.return_value = 650
+                self.assertEqual(await worker.tick(), 1)
+                self.assertEqual(writes[-1]["status"], "completed")
+                self.assertNotIn("provider_error", audio.audio_worker_status())
+                self.assertEqual(worker.failures, 0)
+
+    async def test_billing_limits_stop_new_reservations_without_retrying_failed_job(self):
+        worker = audio.AudioWorker(None, supabase_url="https://crm.supabase.co", service_key="test",
+                                   openai_key="test", organizations=[ORG])
+        worker.claim = AsyncMock(return_value=[])
+        with patch.object(audio, 'time') as clock:
+            clock.monotonic.return_value = 100
+            worker.throttle(httpx.Response(429), "provider_insufficient_quota")
+            self.assertEqual(worker.pause_until, 3700)
+            await worker.tick()
+            worker.claim.assert_not_awaited()
+            clock.monotonic.return_value = 3701
+            await worker.tick()
+            worker.claim.assert_awaited_once()
+
+    def test_repeated_errors_back_off_and_ignore_malformed_header(self):
+        r = httpx.Response(429, headers={"Retry-After":"invalid"})
+        self.assertEqual(audio.provider_wait(r, 1), 300)
+        self.assertEqual(audio.provider_wait(r, 2), 600)
+        self.assertEqual(audio.provider_wait(r, 500), 3600)
+
+
 if __name__ == '__main__':
     unittest.main()
